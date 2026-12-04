@@ -2,9 +2,10 @@ package ridesharing.actors
 
 import akka.actor.typed.{ActorRef, Behavior}
 import akka.actor.typed.scaladsl.Behaviors
+import ridesharing.model.{CompletedRide, Location}
 
 object Bank:
-    final case class PaymentResult(rideId: String, succeeded: Boolean, reason: String)
+
     final case class BalanceResponse(accountId: String, balance: Option[Double])
 
     enum Command:
@@ -15,7 +16,9 @@ object Bank:
             passengerId: String,
             driverId: String,
             amount: Double,
-            replyTo: ActorRef[PaymentResult]
+            dropoff: Location,
+            passengerRef: ActorRef[Passenger.Command],
+            dispatcherRef: ActorRef[Dispatcher.Command]
         )
 
     import Command.*
@@ -25,41 +28,44 @@ object Bank:
         chargedRides: Set[String] = Set.empty
     )
 
-    def apply(initialAccounts: Map[String, Double] = Map.empty): Behavior[Command] =
-        active(State(accounts = initialAccounts))
+    def apply(
+        rideMonitor: ActorRef[RideMonitor.Command],
+        initialAccounts: Map[String, Double] = Map.empty
+    ): Behavior[Command] =
+        active(rideMonitor, State(accounts = initialAccounts))
 
-    private def active(state: State): Behavior[Command] =
-        Behaviors.receive { (context, message) =>
-            message match
-                case CreateAccount(accountId, initialBalance) =>
-                    active(state.copy(accounts = state.accounts + (accountId -> initialBalance)))
+    private def active(
+        rideMonitor: ActorRef[RideMonitor.Command],
+        state: State
+    ): Behavior[Command] =
+        Behaviors.receiveMessage {
+            case CreateAccount(accountId, initialBalance) =>
+                active(rideMonitor, state.copy(accounts = state.accounts + (accountId -> initialBalance)))
 
-                case GetBalance(accountId, replyTo) =>
-                    replyTo ! BalanceResponse(accountId, state.accounts.get(accountId))
+            case GetBalance(accountId, replyTo) =>
+                replyTo ! BalanceResponse(accountId, state.accounts.get(accountId))
+                Behaviors.same
+
+            case ProcessPayment(rideId, passengerId, driverId, amount, dropoff, passengerRef, dispatcherRef) =>
+                if state.chargedRides.contains(rideId) then
                     Behaviors.same
-
-                case ProcessPayment(rideId, passengerId, driverId, amount, replyTo) =>
-                    if state.chargedRides.contains(rideId) then
-                        replyTo ! PaymentResult(rideId, succeeded = false, reason = "Ride already charged")
-                        Behaviors.same
-                    else
+                else
+                    val (succeeded, nextState) =
                         (state.accounts.get(passengerId), state.accounts.get(driverId)) match
                             case (Some(pBal), Some(dBal)) if pBal >= amount && amount >= 0.0 =>
                                 val updatedAccounts = state.accounts
                                     .updated(passengerId, pBal - amount)
                                     .updated(driverId, dBal + amount)
-                                val updatedState = state.copy(
-                                    accounts = updatedAccounts,
-                                    chargedRides = state.chargedRides + rideId
-                                )
-                                replyTo ! PaymentResult(rideId, succeeded = true, reason = "Payment succeeded")
-                                active(updatedState)
-
-                            case (Some(pBal), Some(_)) =>
-                                replyTo ! PaymentResult(rideId, succeeded = false, reason = "Insufficient funds")
-                                Behaviors.same
-
+                                (true, state.copy(accounts = updatedAccounts, chargedRides = state.chargedRides + rideId))
                             case _ =>
-                                replyTo ! PaymentResult(rideId, succeeded = false, reason = "Account not found")
-                                Behaviors.same
+                                (false, state)
+
+                    val completedRide = CompletedRide(rideId, passengerId, driverId, amount, succeeded)
+                    rideMonitor ! RideMonitor.Command.RecordCompletedRide(
+                        ride = completedRide,
+                        dropoff = dropoff,
+                        passengerRef = passengerRef,
+                        dispatcherRef = dispatcherRef
+                    )
+                    active(rideMonitor, nextState)
         }

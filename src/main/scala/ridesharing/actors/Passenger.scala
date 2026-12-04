@@ -8,56 +8,73 @@ object Passenger:
 
     enum Command:
         case RequestRide(pickup: Location, dropoff: Location)
-        case RideAccepted(rideID: String, driverID: String)
+        case RideAccepted(rideId: String, driverId: String)
         case RideRejected(reason: String)
-        case RideCompleted(rideID: String)
+        case RideCompleted(rideId: String, paymentSucceeded: Boolean)
 
     import Command.*
 
-    def apply(passengerID: String, dispatcher: ActorRef[Dispatcher.Command]): Behavior[Command]= {
-        idle(passengerID, dispatcher)
-    }
+    def apply(
+        passengerId: String,
+        dispatcher: ActorRef[Dispatcher.Command]
+    ): Behavior[Command] =
+        idle(passengerId, dispatcher)
 
-    private def idle(passengerID: String, dispatcher: ActorRef[Dispatcher.Command]): Behavior[Command]= {
+    private def idle(
+        passengerId: String,
+        dispatcher: ActorRef[Dispatcher.Command]
+    ): Behavior[Command] =
         Behaviors.receive { (context, message) =>
             message match
                 case RequestRide(pickup, dropoff) =>
-                    context.log.info(s"[$passengerID] Ride request ($pickup -> $dropoff)")
-
-                    dispatcher ! Dispatcher.RequestRide(
-                        passengerID = passengerID,
-                        pickup = pickup,
-                        dropoff = dropoff,
-                        replyTo = context.self
-                    )
-
-                    busy(passengerID, dispatcher)
+                    context.log.info(s"[$passengerId] Requesting ride from $pickup to $dropoff")
+                    dispatcher ! Dispatcher.Command.RequestRide(passengerId, pickup, dropoff, context.self)
+                    waiting(passengerId, dispatcher)
 
                 case other =>
-                    context.log.warn(s"[$passengerID] $other")
+                    context.log.warn(s"[$passengerId] Ignored $other while idle")
                     Behaviors.same
         }
-    }
 
-    private def busy(passengerID: String, dispatcher: ActorRef[Dispatcher.Command]): Behavior[Command]= {
+    private def waiting(
+        passengerId: String,
+        dispatcher: ActorRef[Dispatcher.Command]
+    ): Behavior[Command] =
         Behaviors.receive { (context, message) =>
-            message match {
-                case RequestRide(_, _) =>
-                    context.log.warn(s"[$passengerID] Busy, request was rejected")
-                    Behaviors.same
-
-                case RideAccepted(rideID, driverID) =>
-                    context.log.info(s"[$passengerID] Ride: $rideID was accepted by $driverID")
-                    Behaviors.same
+            message match
+                case RideAccepted(rideId, driverId) =>
+                    context.log.info(s"[$passengerId] Ride $rideId accepted by driver $driverId")
+                    inRide(passengerId, rideId, dispatcher)
 
                 case RideRejected(reason) =>
-                    context.log.info(s"[$passengerID] Ride was rejected for reason: $reason")
-                    idle(passengerID, dispatcher)
+                    context.log.info(s"[$passengerId] Ride rejected: $reason")
+                    idle(passengerId, dispatcher)
 
-                case RideCompleted(rideID) =>
-                    context.log.info(s"[$passengerID] Ride was completed")
-                    idle(passengerID, dispatcher)
+                case RequestRide(_, _) =>
+                    context.log.warn(s"[$passengerId] Cannot request a new ride while waiting")
+                    Behaviors.same
 
-            }
+                case RideCompleted(rideId, _) =>
+                    context.log.warn(s"[$passengerId] Ignored RideCompleted($rideId) while waiting")
+                    Behaviors.same
         }
-    }
+
+    private def inRide(
+        passengerId: String,
+        currentRideId: String,
+        dispatcher: ActorRef[Dispatcher.Command]
+    ): Behavior[Command] =
+        Behaviors.receive { (context, message) =>
+            message match
+                case RideCompleted(rideId, paymentSucceeded) =>
+                    context.log.info(s"[$passengerId] Ride $rideId completed (paymentSucceeded=$paymentSucceeded)")
+                    idle(passengerId, dispatcher)
+
+                case RequestRide(_, _) =>
+                    context.log.warn(s"[$passengerId] Cannot request a new ride while in ride $currentRideId")
+                    Behaviors.same
+
+                case other =>
+                    context.log.warn(s"[$passengerId] Ignored $other while in ride $currentRideId")
+                    Behaviors.same
+        }
