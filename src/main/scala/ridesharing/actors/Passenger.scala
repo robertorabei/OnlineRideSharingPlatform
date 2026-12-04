@@ -2,7 +2,6 @@ package ridesharing.actors
 
 import akka.actor.typed.{ActorRef, Behavior}
 import akka.actor.typed.scaladsl.Behaviors
-import akka.stream.ActorAttributes.Dispatcher
 import ridesharing.model.Location
 
 object Passenger:

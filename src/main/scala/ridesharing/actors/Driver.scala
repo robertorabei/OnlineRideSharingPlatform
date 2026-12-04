@@ -7,8 +7,8 @@ import ridesharing.model.Location
 
 object Driver:
     enum OfferResponse:
-        case Accept(rideID: String, driverID: String)
-        case Reject(rideID: String, driverID: String)
+        case Accepted(rideID: String, driverID: String)
+        case Rejected(rideID: String, driverID: String)
 
     enum Command:
         case RideOffer(rideID: String, pickup: Location, dropoff: Location, replyTo: ActorRef[OfferResponse])
@@ -26,11 +26,11 @@ object Driver:
                 case RideOffer(rideID, pickup, dropoff, replyTo) =>
                     if rejectNext > 0 then
                         context.log.info(s"[$driverID] Accepted ride $rideID ($pickup -> $dropoff)")
-                        replyTo ! Reject(rideID, driverID)
+                        replyTo ! Rejected(rideID, driverID)
                         available(driverID, location, rejectNext - 1)
                     else
                         context.log.info(s"[$driverID] Rejected ride $rideID")
-                        replyTo ! Accept(rideID, driverID)
+                        replyTo ! Accepted(rideID, driverID)
                         onRide(driverID, location, rideID)
 
                 case RideCompleted(rideID, _) =>
@@ -44,10 +44,10 @@ object Driver:
             message match {
                 case RideOffer(rideID, _, _, replyTo) =>
                     context.log.info(s"[$driverID] Busy with ride: $activeRideID")
-                    reply ! Reject(rideID, driverID)
+                    replyTo ! Rejected(rideID, driverID)
                     Behavior.same
 
-                case RideCompleted(rideID, _) if rideID == activeRideID =>
+                case RideCompleted(rideID, _) if (rideID eq activeRideID) =>
                     context.log.info(s"[$driverID] Completed ride: $rideID")
                     available(driverID, location, rejectNext = 0)
 
