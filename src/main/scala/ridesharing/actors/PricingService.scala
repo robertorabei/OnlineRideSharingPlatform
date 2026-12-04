@@ -4,7 +4,7 @@ import akka.actor.typed.{ActorRef, Behavior}
 import akka.actor.typed.scaladsl.Behaviors
 import ridesharing.model.Location
 
-object Pricing:
+object PricingService:
 
     final case class FareCalculated(rideId: String, fare: Double)
 
