@@ -3,8 +3,8 @@ package ridesharing.actors
 import akka.actor.typed.{ActorRef, Behavior}
 import akka.actor.typed.scaladsl.Behaviors
 
+/** Manages the set of suspended passengers barred from requesting rides. */
 object PassengerBlacklist:
-
     final case class EligibilityResult(passengerId: String, isEligible: Boolean)
 
     enum Command:

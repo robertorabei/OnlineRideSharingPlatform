@@ -4,8 +4,10 @@ import akka.actor.typed.{ActorRef, Behavior}
 import akka.actor.typed.scaladsl.Behaviors
 import ridesharing.model.Location
 
+/** Domain Object actor representing a passenger, modeled as a finite state machine
+ * across `idle`, `waiting`, and `inRide` states.
+ */
 object Passenger:
-
     enum Command:
         case RequestRide(pickup: Location, dropoff: Location)
         case RideAccepted(rideId: String, driverId: String)
@@ -27,7 +29,7 @@ object Passenger:
         Behaviors.receive { (context, message) =>
             message match
                 case RequestRide(pickup, dropoff) =>
-                    context.log.info(s"[$passengerId] Requesting ride from $pickup to $dropoff")
+                    context.log.info(s"[$passengerId] Requesting ride ($pickup -> $dropoff)")
                     dispatcher ! Dispatcher.Command.RequestRide(passengerId, pickup, dropoff, context.self)
                     waiting(passengerId, dispatcher)
 
@@ -67,7 +69,7 @@ object Passenger:
         Behaviors.receive { (context, message) =>
             message match
                 case RideCompleted(rideId, paymentSucceeded) =>
-                    context.log.info(s"[$passengerId] Ride $rideId completed (paymentSucceeded=$paymentSucceeded)")
+                    context.log.info(s"[$passengerId] Ride $rideId completed Payement Succeeded = $paymentSucceeded")
                     idle(passengerId, dispatcher)
 
                 case RequestRide(_, _) =>

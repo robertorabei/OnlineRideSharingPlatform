@@ -4,8 +4,10 @@ import akka.actor.typed.{ActorRef, Behavior}
 import akka.actor.typed.scaladsl.Behaviors
 import ridesharing.model.Location
 
+/** Domain Object actor representing an individual driver with an explicit state machine
+ * transitioning between `available` and `busy` behaviors.
+ */
 object Driver:
-
     enum OfferResponse:
         case Accepted(rideId: String, driverId: String)
         case Rejected(rideId: String, driverId: String)
@@ -19,14 +21,9 @@ object Driver:
     def apply(
         driverId: String,
         initialLocation: Location,
-        dispatcher: ActorRef[Dispatcher.Command],
         acceptPolicy: (Location, Location) => Boolean = (_, _) => true
     ): Behavior[Command] =
-        Behaviors.setup { context =>
-            context.log.info(s"[$driverId] Registered at $initialLocation")
-            dispatcher ! Dispatcher.Command.RegisterDriver(driverId, initialLocation, context.self)
-            available(driverId, initialLocation, acceptPolicy)
-        }
+        available(driverId, initialLocation, acceptPolicy)
 
     private def available(
         driverId: String,
@@ -46,7 +43,7 @@ object Driver:
                         Behaviors.same
 
                 case RideCompleted(rideId, _) =>
-                    context.log.warn(s"[Driver $driverId] Ignored RideCompleted($rideId) while available")
+                    context.log.warn(s"[$driverId] Ignored RideCompleted($rideId) while available")
                     Behaviors.same
         }
 

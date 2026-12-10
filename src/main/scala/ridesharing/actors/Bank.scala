@@ -4,8 +4,8 @@ import akka.actor.typed.{ActorRef, Behavior}
 import akka.actor.typed.scaladsl.Behaviors
 import ridesharing.model.{CompletedRide, Location}
 
+/** Manages passenger and driver account balances and processes ride payments */
 object Bank:
-
     final case class BalanceResponse(accountId: String, balance: Option[Double])
 
     enum Command:
@@ -30,17 +30,19 @@ object Bank:
 
     def apply(
         rideMonitor: ActorRef[RideMonitor.Command],
+        blacklist: ActorRef[PassengerBlacklist.Command],
         initialAccounts: Map[String, Double] = Map.empty
     ): Behavior[Command] =
-        active(rideMonitor, State(accounts = initialAccounts))
+        active(rideMonitor, blacklist, State(accounts = initialAccounts))
 
     private def active(
         rideMonitor: ActorRef[RideMonitor.Command],
+        blacklist: ActorRef[PassengerBlacklist.Command],
         state: State
     ): Behavior[Command] =
         Behaviors.receiveMessage {
             case CreateAccount(accountId, initialBalance) =>
-                active(rideMonitor, state.copy(accounts = state.accounts + (accountId -> initialBalance)))
+                active(rideMonitor, blacklist, state.copy(accounts = state.accounts + (accountId -> initialBalance)))
 
             case GetBalance(accountId, replyTo) =>
                 replyTo ! BalanceResponse(accountId, state.accounts.get(accountId))
@@ -58,8 +60,10 @@ object Bank:
                                     .updated(driverId, dBal + amount)
                                 (true, state.copy(accounts = updatedAccounts, chargedRides = state.chargedRides + rideId))
                             case _ =>
+                                blacklist ! PassengerBlacklist.Command.BanPassenger(passengerId)
                                 (false, state)
 
+                    // Forward Flow: pass completed ride directly to RideMonitor
                     val completedRide = CompletedRide(rideId, passengerId, driverId, amount, succeeded)
                     rideMonitor ! RideMonitor.Command.RecordCompletedRide(
                         ride = completedRide,
@@ -67,5 +71,5 @@ object Bank:
                         passengerRef = passengerRef,
                         dispatcherRef = dispatcherRef
                     )
-                    active(rideMonitor, nextState)
+                    active(rideMonitor, blacklist, nextState)
         }

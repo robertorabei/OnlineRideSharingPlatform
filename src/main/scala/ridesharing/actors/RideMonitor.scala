@@ -4,8 +4,8 @@ import akka.actor.typed.{ActorRef, Behavior}
 import akka.actor.typed.scaladsl.Behaviors
 import ridesharing.model.{CompletedRide, Location}
 
+/** Records historical ride outcomes and aggregates platform-wide analytics */
 object RideMonitor:
-
     final case class Analytics(totalCompletedRides: Int, totalRevenue: Double)
 
     enum Command:
@@ -31,9 +31,7 @@ object RideMonitor:
 
             case GetAnalytics(replyTo) =>
                 val totalRides = rides.size
-                val revenue = BigDecimal(rides.filter(_.paymentSucceeded).map(_.fare).sum)
-                    .setScale(2, BigDecimal.RoundingMode.HALF_UP)
-                    .toDouble
+                val revenue = rides.filter(_.paymentSucceeded).map(_.fare).sum
                 replyTo ! Analytics(totalRides, revenue)
                 Behaviors.same
         }

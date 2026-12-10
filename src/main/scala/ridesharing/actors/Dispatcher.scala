@@ -5,14 +5,15 @@ import akka.actor.typed.scaladsl.{Behaviors, TimerScheduler}
 import ridesharing.model.Location
 import scala.concurrent.duration.*
 
+/** Central orchestrator coordinating ride validation, fare calculation, driver matching,
+ * simulated trip timers, and initiation of the post-ride payment Forward Flow.
+ */
 object Dispatcher:
-
     enum Command:
-        case RegisterDriver(driverId: String, location: Location, ref: ActorRef[Driver.Command])
         case RequestRide(passengerId: String, pickup: Location, dropoff: Location, replyTo: ActorRef[Passenger.Command])
-        case WrappedEligibility(response: PassengerBlacklist.EligibilityResult)
-        case WrappedFare(response: Pricing.FareCalculated)
-        case WrappedOfferResponse(response: Driver.OfferResponse)
+        case IsEligible(response: PassengerBlacklist.EligibilityResult)
+        case FareAmount(response: PricingService.FareCalculated)
+        case DriverOfferResponse(response: Driver.OfferResponse)
         case CompleteRide(rideId: String)
         case RideFinalized(rideId: String, driverId: String, dropoff: Location)
 
@@ -48,17 +49,18 @@ object Dispatcher:
     private case class Deps(
         self: ActorRef[Command],
         blacklist: ActorRef[PassengerBlacklist.Command],
-        pricing: ActorRef[Pricing.Command],
+        pricing: ActorRef[PricingService.Command],
         bank: ActorRef[Bank.Command],
-        eligibilityAdapter: ActorRef[PassengerBlacklist.EligibilityResult],
-        fareAdapter: ActorRef[Pricing.FareCalculated],
-        offerAdapter: ActorRef[Driver.OfferResponse],
+        eligibility: ActorRef[PassengerBlacklist.EligibilityResult],
+        fare: ActorRef[PricingService.FareCalculated],
+        offer: ActorRef[Driver.OfferResponse],
         timers: TimerScheduler[Command]
     )
 
     def apply(
         blacklist: ActorRef[PassengerBlacklist.Command],
-        pricing: ActorRef[Pricing.Command],
+        initialDrivers: List[(String, Location, ActorRef[Driver.Command])],
+        pricing: ActorRef[PricingService.Command],
         bank: ActorRef[Bank.Command]
     ): Behavior[Command] =
         Behaviors.withTimers { timers =>
@@ -68,21 +70,22 @@ object Dispatcher:
                     blacklist = blacklist,
                     pricing = pricing,
                     bank = bank,
-                    eligibilityAdapter = context.messageAdapter(WrappedEligibility.apply),
-                    fareAdapter = context.messageAdapter(WrappedFare.apply),
-                    offerAdapter = context.messageAdapter(WrappedOfferResponse.apply),
+                    eligibility = context.messageAdapter(IsEligible.apply),
+                    fare = context.messageAdapter(FareAmount.apply),
+                    offer = context.messageAdapter(DriverOfferResponse.apply),
                     timers = timers
                 )
-                running(State(), deps)
+                
+                val driversMap = initialDrivers.map { case (id, loc, ref) =>
+                    id -> DriverEntry(id, loc, DriverStatus.Available, ref)
+                }.toMap
+                
+                running(State(drivers = driversMap), deps)
             }
         }
 
     private def running(state: State, deps: Deps): Behavior[Command] =
         Behaviors.receiveMessage {
-            case RegisterDriver(id, loc, ref) =>
-                val entry = DriverEntry(id, loc, DriverStatus.Available, ref)
-                running(state.copy(drivers = state.drivers + (id -> entry)), deps)
-
             case RequestRide(passengerId, pickup, dropoff, replyTo) =>
                 if state.rides.values.exists(_.passengerId == passengerId) then
                     replyTo ! Passenger.Command.RideRejected("Passenger already has an active or pending ride")
@@ -90,7 +93,7 @@ object Dispatcher:
                 else
                     val rideId = s"RIDE-${state.nextRideNum}"
                     val ride = RideContext(rideId, passengerId, pickup, dropoff, replyTo)
-                    deps.blacklist ! PassengerBlacklist.Command.CheckEligibility(passengerId, deps.eligibilityAdapter)
+                    deps.blacklist ! PassengerBlacklist.Command.CheckEligibility(passengerId, deps.eligibility)
                     running(
                         state.copy(
                             rides = state.rides + (rideId -> ride),
@@ -99,7 +102,7 @@ object Dispatcher:
                         deps
                     )
 
-            case WrappedEligibility(PassengerBlacklist.EligibilityResult(passengerId, isEligible)) =>
+            case IsEligible(PassengerBlacklist.EligibilityResult(passengerId, isEligible)) =>
                 state.rides.values.find(_.passengerId == passengerId) match
                     case None => Behaviors.same
                     case Some(ride) =>
@@ -107,22 +110,22 @@ object Dispatcher:
                             ride.passengerRef ! Passenger.Command.RideRejected("Passenger is blacklisted")
                             running(state.copy(rides = state.rides - ride.rideId), deps)
                         else
-                            deps.pricing ! Pricing.Command.CalculateFare(
+                            deps.pricing ! PricingService.Command.CalculateFare(
                                 ride.rideId,
                                 ride.pickup,
                                 ride.dropoff,
-                                deps.fareAdapter
+                                deps.fare
                             )
                             Behaviors.same
 
-            case WrappedFare(Pricing.FareCalculated(rideId, fare)) =>
+            case FareAmount(PricingService.FareCalculated(rideId, fare)) =>
                 state.rides.get(rideId) match
                     case None => Behaviors.same
                     case Some(ride) =>
                         val updatedState = state.copy(rides = state.rides + (rideId -> ride.copy(fare = fare)))
                         tryAssignDriver(rideId, updatedState, deps)
 
-            case WrappedOfferResponse(Driver.OfferResponse.Accepted(rideId, driverId)) =>
+            case DriverOfferResponse(Driver.OfferResponse.Accepted(rideId, driverId)) =>
                 val ride = state.rides(rideId).copy(assignedDriverId = Some(driverId))
                 val driver = state.drivers(driverId).copy(status = DriverStatus.Busy)
 
@@ -139,7 +142,7 @@ object Dispatcher:
                     deps
                 )
 
-            case WrappedOfferResponse(Driver.OfferResponse.Rejected(rideId, driverId)) =>
+            case DriverOfferResponse(Driver.OfferResponse.Rejected(rideId, driverId)) =>
                 val driver = state.drivers(driverId).copy(status = DriverStatus.Available)
                 val ride = state.rides(rideId)
                 val updatedRide = ride.copy(triedDrivers = ride.triedDrivers + driverId)
@@ -191,7 +194,7 @@ object Dispatcher:
 
         bestDriver match
             case Some(driver) =>
-                driver.ref ! Driver.Command.RideOffer(rideId, ride.pickup, ride.dropoff, deps.offerAdapter)
+                driver.ref ! Driver.Command.RideOffer(rideId, ride.pickup, ride.dropoff, deps.offer)
                 val reserved = driver.copy(status = DriverStatus.Reserved)
                 running(state.copy(drivers = state.drivers + (driver.id -> reserved)), deps)
 
