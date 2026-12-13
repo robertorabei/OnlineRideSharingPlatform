@@ -11,8 +11,8 @@ object Simulation:
     enum Command:
         case RetryBannedPassenger
         case CollectReport
-        case WrappedAnalytics(analytics: RideMonitor.Analytics)
-        case WrappedBalance(balance: Bank.BalanceResponse)
+        case Analytics(analytics: RideMonitor.Analytics)
+        case Balance(balance: Bank.BalanceResponse)
         case Shutdown
 
     import Command.*
@@ -20,8 +20,7 @@ object Simulation:
     def apply(): Behavior[Command] =
         Behaviors.withTimers { timers =>
             Behaviors.setup { context =>
-                
-                // Infrastructure Actors
+
                 val rideMonitor = context.spawn(RideMonitor(), "ride-monitor")
                 val blacklist   = context.spawn(PassengerBlacklist(Set("P4")), "blacklist")
                 val pricing     = context.spawn(PricingService(baseFare = 3.0, ratePerUnit = 1.5), "pricing")
@@ -42,7 +41,6 @@ object Simulation:
                     "bank"
                 )
 
-                // Drivers
                 val d1 = context.spawn(Driver("D1", Location(0, 0)), "driver-D1")
                 val d2 = context.spawn(
                     Driver("D2", Location(1, 0), (pickup, dropoff) => pickup.distance(dropoff) <= 5.0),
@@ -50,7 +48,6 @@ object Simulation:
                 )
                 val d3 = context.spawn(Driver("D3", Location(5, 5)), "driver-D3")
 
-                // Dispatcher
                 val dispatcher = context.spawn(
                     Dispatcher(
                         blacklist = blacklist,
@@ -65,16 +62,14 @@ object Simulation:
                     "dispatcher"
                 )
 
-                // Passengers
                 val p1 = context.spawn(Passenger("P1", dispatcher), "passenger-P1")
                 val p2 = context.spawn(Passenger("P2", dispatcher), "passenger-P2")
                 val p3 = context.spawn(Passenger("P3", dispatcher), "passenger-P3")
                 val p4 = context.spawn(Passenger("P4", dispatcher), "passenger-P4")
 
-                val analyticsAdapter = context.messageAdapter(WrappedAnalytics.apply)
-                val balanceAdapter   = context.messageAdapter(WrappedBalance.apply)
+                val analyticsAdapter = context.messageAdapter(Analytics.apply)
+                val balanceAdapter   = context.messageAdapter(Balance.apply)
 
-                // Start of concurrent ride requests
                 p1 ! Passenger.Command.RequestRide(Location(0, 1), Location(0, 4))
                 p2 ! Passenger.Command.RequestRide(Location(1, 0), Location(1, 10))
                 p3 ! Passenger.Command.RequestRide(Location(5, 4), Location(5, 8))
@@ -96,13 +91,13 @@ object Simulation:
                         timers.startSingleTimer(Shutdown, 500.millis)
                         Behaviors.same
 
-                    case WrappedAnalytics(analytics) =>
+                    case Analytics(analytics) =>
                         println(
                             f"[RideMonitor] Completed Rides : ${analytics.totalCompletedRides} | Total revenue : ${analytics.totalRevenue}%.2f"
                         )
                         Behaviors.same
 
-                    case WrappedBalance(Bank.BalanceResponse(accountId, balance)) =>
+                    case Balance(Bank.BalanceResponse(accountId, balance)) =>
                         val amountStr = balance.map(b => f"$b%.2f").getOrElse("N/A")
                         println(s"[Bank] Balance $accountId : $amountStr")
                         Behaviors.same

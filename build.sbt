@@ -4,9 +4,11 @@ ThisBuild / version := "0.1.0-SNAPSHOT"
 
 ThisBuild / scalaVersion := "3.7.4"
 
+Test / test := (Test / runMain).toTask(" ridesharing.RideSharingTests").value
+
 lazy val root = (project in file("."))
   .settings(
-    name := "Assignment2_Actors"
+    name := "OnlineRideSharingPlatform"
   )
 
 resolvers += "Akka library repository" at "https://repo.akka.io/maven"
